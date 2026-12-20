@@ -1,0 +1,277 @@
+name: Release
+
+# Started by hand: Actions > Release > Run workflow. Builds the version in
+# Cargo.toml and leaves a draft release to check and publish.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  version:
+    needs: test
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked |
+            jq -er '.packages[] | select(.name == "quioa") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            package_arch: amd64
+            nfpm_sha256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            package_arch: arm64
+            nfpm_sha256: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
+    runs-on: ${{ matrix.runner }}
+    # A program needs at least the glibc it was built with, so build on an old
+    # distribution. Raising this also changes the versions in nfpm.yaml.
+    container: ubuntu:22.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PACKAGE_ARCH: ${{ matrix.package_arch }}
+    steps:
+      - name: Install build tools and system libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git pkg-config \
+            libfontconfig-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          curl -sSfL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - run: cargo build --release --locked --package quioa
+
+      - name: Install nfpm
+        env:
+          NFPM_VERSION: 2.49.2
+          NFPM_SHA256: ${{ matrix.nfpm_sha256 }}
+        run: |
+          curl -sSfL -o /tmp/nfpm.tar.gz \
+            "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_${{ matrix.arch }}.tar.gz"
+          echo "$NFPM_SHA256  /tmp/nfpm.tar.gz" | sha256sum --check
+          tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm
+
+      - name: Package
+        run: |
+          name="quioa-$VERSION-linux-${{ matrix.arch }}"
+          mkdir -p dist "$name"
+          cp target/release/quioa packaging/quioa.desktop README.md LICENSE "$name/"
+          cp crates/gui/assets/icons/LICENSE "$name/LICENSE-icons"
+          tar -czf "dist/$name.tar.gz" "$name"
+          nfpm package --config packaging/nfpm.yaml --packager deb --target "dist/$name.deb"
+          nfpm package --config packaging/nfpm.yaml --packager rpm --target "dist/$name.rpm"
+          nfpm package --config packaging/nfpm.yaml --packager archlinux --target "dist/$name.pkg.tar.zst"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # For distributions without glibc. Linked dynamically, because a static
+  # program can't load the Vulkan driver.
+  linux-musl:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            package_arch: amd64
+            nfpm_sha256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            package_arch: arm64
+            nfpm_sha256: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PACKAGE_ARCH: ${{ matrix.package_arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Not "container:", because actions don't run in Alpine on arm64.
+      - name: Build in Alpine
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e CARGO_TERM_COLOR -e RUSTFLAGS="-C target-feature=-crt-static" \
+            alpine:3.22 sh -ec '
+              apk add build-base cmake curl fontconfig-dev git libxcb-dev \
+                libxkbcommon-dev linux-headers perl pkgconf wayland-dev
+              curl -sSfL https://sh.rustup.rs | sh -s -- -y --profile minimal
+              . "$HOME/.cargo/env"
+              cargo build --release --locked --package quioa
+            '
+
+      - name: Install nfpm
+        env:
+          NFPM_VERSION: 2.49.2
+          NFPM_SHA256: ${{ matrix.nfpm_sha256 }}
+        run: |
+          curl -sSfL -o /tmp/nfpm.tar.gz \
+            "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_${{ matrix.arch }}.tar.gz"
+          echo "$NFPM_SHA256  /tmp/nfpm.tar.gz" | sha256sum --check
+          tar -xzf /tmp/nfpm.tar.gz -C /tmp nfpm
+
+      - name: Package
+        run: |
+          name="quioa-$VERSION-linux-musl-${{ matrix.arch }}"
+          mkdir -p dist "$name"
+          cp target/release/quioa packaging/quioa.desktop README.md LICENSE "$name/"
+          cp crates/gui/assets/icons/LICENSE "$name/LICENSE-icons"
+          tar -czf "dist/$name.tar.gz" "$name"
+          /tmp/nfpm package --config packaging/nfpm.yaml --packager apk --target "dist/$name.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-musl-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # Same as LSMinimumSystemVersion in Info.plist.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - run: cargo build --release --locked --package quioa --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      # One app for both kinds of Mac. The "-" signature names no developer: it
+      # only lets the app start on Apple silicon, and Gatekeeper still warns.
+      - name: Package
+        run: |
+          app=quioa.app/Contents
+          mkdir -p dist "$app/MacOS" "$app/Resources"
+          lipo -create -output "$app/MacOS/quioa" target/{aarch64,x86_64}-apple-darwin/release/quioa
+          sed "s/@VERSION@/$VERSION/" packaging/Info.plist > "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          cp LICENSE "$app/Resources/LICENSE"
+          cp crates/gui/assets/icons/LICENSE "$app/Resources/LICENSE-icons"
+          codesign --force --sign - quioa.app
+          codesign --verify --strict quioa.app
+          ditto -c -k --keepParent quioa.app "dist/quioa-$VERSION-macos-universal.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x86_64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # Build the C runtime in, so that nothing else has to be installed.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - run: cargo build --release --locked --package quioa
+
+      - name: Package
+        run: |
+          name="quioa-$VERSION-windows-${{ matrix.arch }}"
+          mkdir -p dist "$name"
+          cp target/release/quioa.exe README.md LICENSE "$name/"
+          cp crates/gui/assets/icons/LICENSE "$name/LICENSE-icons"
+          7z a "dist/$name.zip" "$name"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Only this job may write to the repository, and it runs no project code.
+  publish:
+    needs: [version, linux, linux-musl, macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      # Fails if this version already has a release: raise it in Cargo.toml.
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::$TAG already has a release. Raise the version in Cargo.toml, or delete that release."
+            exit 1
+          fi
+          (cd dist && sha256sum -- * > ../SHA256SUMS)
+          gh release create "$TAG" dist/* SHA256SUMS --draft --generate-notes \
+            --title "quioa $TAG" --target "$GITHUB_SHA"

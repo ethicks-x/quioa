@@ -1,0 +1,77 @@
+# Makes the Linux packages: https://nfpm.goreleaser.com
+# release.yml sets the variables. Run it from the top folder.
+name: quioa
+arch: ${PACKAGE_ARCH}
+version: ${VERSION}
+maintainer: quioa contributors <noreply@github.com>
+description: A lightweight S3 file browser
+license: Apache-2.0
+section: net
+
+contents:
+  - src: target/release/quioa
+    dst: /usr/bin/quioa
+    file_info:
+      mode: 0755
+  - src: packaging/quioa.desktop
+    dst: /usr/share/applications/quioa.desktop
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/quioa/LICENSE
+    file_info:
+      mode: 0644
+  - src: crates/gui/assets/icons/LICENSE
+    dst: /usr/share/licenses/quioa/LICENSE-icons
+    file_info:
+      mode: 0644
+
+# Vulkan and Wayland are loaded while running, so ldd doesn't show them. The
+# font is needed too: GPUI stops at startup if it finds none that it knows.
+overrides:
+  deb:
+    depends:
+      - fonts-dejavu-core | fonts-noto-core | fonts-ubuntu | fonts-cantarell
+      - libc6 (>= 2.35)
+      - libgcc-s1
+      - libvulkan1
+      - libwayland-client0
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+    recommends:
+      - mesa-vulkan-drivers
+      - xdg-desktop-portal
+  rpm:
+    # Library names, because package names differ between Fedora and openSUSE.
+    depends:
+      - font(dejavusans)
+      - libc.so.6(GLIBC_2.35)(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libvulkan.so.1()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libxcb.so.1()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+    recommends:
+      - xdg-desktop-portal
+  archlinux:
+    depends:
+      - gcc-libs
+      - glibc
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - ttf-dejavu
+      - vulkan-icd-loader
+      - wayland
+  # Needs the musl build, unlike the others.
+  apk:
+    depends:
+      - font-dejavu
+      - libgcc
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - vulkan-loader
+      - wayland-libs-client

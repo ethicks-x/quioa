@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=quioa
+Comment=Browse S3 buckets
+Exec=quioa
+Icon=folder-remote
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=S3;bucket;
+StartupWMClass=quioa

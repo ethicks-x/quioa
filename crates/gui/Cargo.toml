@@ -1,0 +1,20 @@
+[package]
+name = "quioa"
+description = "A lightweight S3 file browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dirs = "6"
+futures.workspace = true
+gpui = { version = "0.3", default-features = false, features = ["wayland", "x11"] }
+# font-kit only affects macOS, where no text is drawn without it.
+gpui_platform = { version = "0.3", default-features = false, features = ["font-kit", "wayland", "x11"] }
+image.workspace = true
+quioa-core = { path = "../core" }
+smallvec = "1"
+unicode-segmentation = "1"
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"

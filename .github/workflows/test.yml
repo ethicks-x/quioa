@@ -1,0 +1,88 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # release.yml runs these checks first.
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Keys of the throwaway server below, not secrets.
+      QUIOA_TEST_ENDPOINT: http://127.0.0.1:9000
+      QUIOA_TEST_BUCKET: test
+      QUIOA_TEST_KEY: testadmin
+      QUIOA_TEST_SECRET: testsecret
+      QUIOA_TEST_MANY: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Without a server the integration tests pass without testing anything,
+      # so fail here if it doesn't come up.
+      - name: Start a local S3 server
+        run: |
+          docker run -d --name s3 -p 127.0.0.1:9000:7070 --tmpfs /data \
+            docker.io/versity/versitygw:v1.9.0 \
+            --access "$QUIOA_TEST_KEY" --secret "$QUIOA_TEST_SECRET" \
+            --region us-east-1 --port :7070 posix /data
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors \
+            --user "$QUIOA_TEST_KEY:$QUIOA_TEST_SECRET" --aws-sigv4 aws:amz:us-east-1:s3 \
+            -X PUT "$QUIOA_TEST_ENDPOINT/$QUIOA_TEST_BUCKET"
+
+      - run: cargo test --workspace --locked
+
+      - name: Show the server log
+        if: failure()
+        run: docker logs s3
+
+  # The S3 server is a Linux container, so the integration tests skip here.
+  other-systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
